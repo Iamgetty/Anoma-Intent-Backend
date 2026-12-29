@@ -153,6 +153,29 @@ it("rejects requests from origins outside the configured allowlist", async () =>
   assert.equal((await response.json()).error, "Origin is not allowed.");
 });
 
+
+it("sets baseline API security headers and hides the Express signature", async () => {
+  const response = await fetch(`${baseUrl}/api/health`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(response.headers.get("x-frame-options"), "DENY");
+  assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(response.headers.get("content-security-policy"), "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(response.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=()");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("x-powered-by"), null);
+});
+
+it("rejects oversized JSON request bodies with HTTP 413", async () => {
+  const response = await fetch(`${baseUrl}/api/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ data: "x".repeat(17000) }),
+  });
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error, "Request body exceeds the 16kb limit.");
+});
+
 it("rejects malformed JSON before a disabled write route is reached", async () => {
   const response = await fetch(`${baseUrl}/api/send`, {
     method: "POST",
