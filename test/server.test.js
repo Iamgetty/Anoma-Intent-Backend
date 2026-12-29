@@ -50,11 +50,60 @@ it("rejects all legacy simulated wallet routes without mutating anything", async
 });
 
 it("returns validated market-price provider data", async () => {
-  const expected = { bitcoin: { usd: 65000 }, ethereum: { usd: 3200 } };
+  const expected = { bitcoin: { usd: 65000 }, ethereum: { usd: 3200 }, binancecoin: { usd: 600 }, solana: { usd: 150 }, tron: { usd: 0.1 }, tether: { usd: 1 }, "usd-coin": { usd: 1 } };
   setFetchImplementationForTests(async () => ({ ok: true, json: async () => expected }));
   const response = await fetch(`${baseUrl}/api/prices`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), expected);
+});
+
+
+it("coalesces concurrent market-price requests and serves the short-lived cache", async () => {
+  let calls = 0;
+  const expected = {
+    bitcoin: { usd: 65000 },
+    ethereum: { usd: 3200 },
+    binancecoin: { usd: 600 },
+    solana: { usd: 150 },
+    tron: { usd: 0.1 },
+    tether: { usd: 1 },
+    "usd-coin": { usd: 1 },
+  };
+  setFetchImplementationForTests(async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { ok: true, json: async () => expected };
+  });
+
+  const [first, second] = await Promise.all([
+    fetch(`${baseUrl}/api/prices`),
+    fetch(`${baseUrl}/api/prices`),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(calls, 1);
+  const cached = await fetch(`${baseUrl}/api/prices`);
+  assert.equal(cached.status, 200);
+  assert.equal(calls, 1);
+  assert.match(cached.headers.get("cache-control"), /max-age=15/);
+});
+
+it("rejects incomplete or non-positive required market-price quotes", async () => {
+  setFetchImplementationForTests(async () => ({
+    ok: true,
+    json: async () => ({
+      bitcoin: { usd: 65000 },
+      ethereum: { usd: 0 },
+      binancecoin: { usd: 600 },
+      solana: { usd: 150 },
+      tron: { usd: 0.1 },
+      tether: { usd: 1 },
+      "usd-coin": { usd: 1 },
+    }),
+  }));
+  const response = await fetch(`${baseUrl}/api/prices`);
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).error, "Market price provider returned an invalid response.");
 });
 
 it("maps upstream failures to a gateway error without exposing provider details", async () => {
