@@ -3,7 +3,7 @@
 const express = require("express");
 const cors = require("cors");
 
-const fetch = (...args) =>
+let fetchImpl = (...args) =>
   import("node-fetch").then(({ default: fetch }) => fetch(...args));
 
 const app = express();
@@ -14,7 +14,6 @@ const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || "https://anoma-inten
 
 app.use(cors({
   origin(origin, callback) {
-    // Non-browser clients may omit Origin; browser origins must be explicitly allowed.
     if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
     return callback(new Error("Origin is not allowed by CORS."));
   },
@@ -44,7 +43,7 @@ app.get("/api/prices", async (_req, res) => {
 
   try {
     const url = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,binancecoin,solana,tron,tether,usd-coin&vs_currencies=usd";
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetchImpl(url, { signal: controller.signal });
     if (!response.ok) {
       return res.status(502).json({ error: "Market price provider is unavailable." });
     }
@@ -64,8 +63,6 @@ app.get("/api/prices", async (_req, res) => {
   }
 });
 
-// Legacy demo endpoints are deliberately disabled. Returning an explicit error prevents
-// old clients from mistaking an in-memory mutation or fabricated account for a live wallet.
 const unavailableMessage = "This wallet capability is not available yet. No funds or transactions were changed.";
 const disabledRoutes = [
   ["get", "/api/balance"],
@@ -100,4 +97,14 @@ if (require.main === module) {
   });
 }
 
-module.exports = app;
+module.exports = {
+  app,
+  setFetchImplementationForTests(implementation) {
+    if (typeof implementation !== "function") throw new TypeError("Fetch implementation must be a function.");
+    fetchImpl = implementation;
+  },
+  resetFetchImplementation() {
+    fetchImpl = (...args) =>
+      import("node-fetch").then(({ default: fetch }) => fetch(...args));
+  },
+};
