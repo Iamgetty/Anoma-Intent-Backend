@@ -6,6 +6,12 @@ const cors = require("cors");
 let fetchImpl = (...args) =>
   import("node-fetch").then(({ default: fetch }) => fetch(...args));
 
+const PRICE_CACHE_TTL_MS = 15000;
+const PRICE_IDS = ["bitcoin", "ethereum", "binancecoin", "solana", "tron", "tether", "usd-coin"];
+let cachedPrices = null;
+let cachedPricesAt = 0;
+let pendingPriceRequest = null;
+
 const app = express();
 const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || "https://anoma-intent-wallet.vercel.app")
   .split(",")
@@ -37,7 +43,7 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-app.get("/api/prices", async (_req, res) => {
+async function retrieveMarketPrices() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
 
@@ -45,21 +51,50 @@ app.get("/api/prices", async (_req, res) => {
     const url = "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,binancecoin,solana,tron,tether,usd-coin&vs_currencies=usd";
     const response = await fetchImpl(url, { signal: controller.signal });
     if (!response.ok) {
-      return res.status(502).json({ error: "Market price provider is unavailable." });
+      const error = new Error("Market price provider is unavailable.");
+      error.code = "UPSTREAM_UNAVAILABLE";
+      throw error;
     }
 
     const data = await response.json();
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      return res.status(502).json({ error: "Market price provider returned an invalid response." });
+    if (!data || typeof data !== "object" || Array.isArray(data) ||
+        PRICE_IDS.some((id) => !data[id] || typeof data[id] !== "object" ||
+          typeof data[id].usd !== "number" || !Number.isFinite(data[id].usd) || data[id].usd <= 0)) {
+      const error = new Error("Market price provider returned an invalid response.");
+      error.code = "INVALID_UPSTREAM_PAYLOAD";
+      throw error;
     }
+
+    cachedPrices = data;
+    cachedPricesAt = Date.now();
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+app.get("/api/prices", async (_req, res) => {
+  if (cachedPrices && Date.now() - cachedPricesAt < PRICE_CACHE_TTL_MS) {
+    res.set("Cache-Control", "public, max-age=15");
+    return res.json(cachedPrices);
+  }
+
+  try {
+    if (!pendingPriceRequest) {
+      pendingPriceRequest = retrieveMarketPrices().finally(() => {
+        pendingPriceRequest = null;
+      });
+    }
+    const data = await pendingPriceRequest;
+    res.set("Cache-Control", "public, max-age=15, stale-while-revalidate=30");
     return res.json(data);
   } catch (error) {
     const timedOut = error && error.name === "AbortError";
-    return res.status(timedOut ? 504 : 502).json({
-      error: timedOut ? "Market price request timed out." : "Unable to retrieve market prices.",
-    });
-  } finally {
-    clearTimeout(timeout);
+    if (timedOut) return res.status(504).json({ error: "Market price request timed out." });
+    if (error && error.code === "INVALID_UPSTREAM_PAYLOAD") {
+      return res.status(502).json({ error: "Market price provider returned an invalid response." });
+    }
+    return res.status(502).json({ error: "Market price provider is unavailable." });
   }
 });
 
@@ -101,9 +136,15 @@ module.exports = {
   app,
   setFetchImplementationForTests(implementation) {
     if (typeof implementation !== "function") throw new TypeError("Fetch implementation must be a function.");
+    cachedPrices = null;
+    cachedPricesAt = 0;
+    pendingPriceRequest = null;
     fetchImpl = implementation;
   },
   resetFetchImplementation() {
+    cachedPrices = null;
+    cachedPricesAt = 0;
+    pendingPriceRequest = null;
     fetchImpl = (...args) =>
       import("node-fetch").then(({ default: fetch }) => fetch(...args));
   },
