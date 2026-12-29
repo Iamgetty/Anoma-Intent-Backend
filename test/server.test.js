@@ -65,6 +65,35 @@ it("maps upstream failures to a gateway error without exposing provider details"
   assert.equal(payload.error, "Market price provider is unavailable.");
 });
 
+it("rejects requests from origins outside the configured allowlist", async () => {
+  const response = await fetch(`${baseUrl}/api/health`, {
+    headers: { Origin: "https://untrusted.example" },
+  });
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "Origin is not allowed.");
+});
+
+it("rejects malformed JSON before a disabled write route is reached", async () => {
+  const response = await fetch(`${baseUrl}/api/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{",
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "Request body must contain valid JSON.");
+});
+
+it("maps upstream request timeouts to a gateway timeout", async () => {
+  setFetchImplementationForTests(async () => {
+    const error = new Error("upstream timeout details must not leak");
+    error.name = "AbortError";
+    throw error;
+  });
+  const response = await fetch(`${baseUrl}/api/prices`);
+  assert.equal(response.status, 504);
+  assert.equal((await response.json()).error, "Market price request timed out.");
+});
+
 it("rejects malformed market-price payloads", async () => {
   setFetchImplementationForTests(async () => ({ ok: true, json: async () => [] }));
   const response = await fetch(`${baseUrl}/api/prices`);
