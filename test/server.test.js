@@ -88,6 +88,37 @@ it("coalesces concurrent market-price requests and serves the short-lived cache"
   assert.match(cached.headers.get("cache-control"), /max-age=15/);
 });
 
+
+it("refreshes the market-price cache after its 15-second TTL", async () => {
+  const originalNow = Date.now;
+  let now = 100000;
+  let calls = 0;
+  Date.now = () => now;
+  try {
+    const expected = {
+      bitcoin: { usd: 65000 },
+      ethereum: { usd: 3200 },
+      binancecoin: { usd: 600 },
+      solana: { usd: 150 },
+      tron: { usd: 0.1 },
+      tether: { usd: 1 },
+      "usd-coin": { usd: 1 },
+    };
+    setFetchImplementationForTests(async () => {
+      calls += 1;
+      return { ok: true, json: async () => expected };
+    });
+    const first = await fetch(`${baseUrl}/api/prices`);
+    assert.equal(first.status, 200);
+    now += 15001;
+    const second = await fetch(`${baseUrl}/api/prices`);
+    assert.equal(second.status, 200);
+    assert.equal(calls, 2);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
 it("rejects incomplete or non-positive required market-price quotes", async () => {
   setFetchImplementationForTests(async () => ({
     ok: true,
