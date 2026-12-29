@@ -13,6 +13,18 @@ let cachedPricesAt = 0;
 let pendingPriceRequest = null;
 
 const app = express();
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Cache-Control": "no-store",
+  });
+  next();
+});
 const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || "https://anoma-intent-wallet.vercel.app")
   .split(",")
   .map((origin) => origin.trim())
@@ -121,6 +133,9 @@ app.use((error, _req, res, _next) => {
   }
   if (error instanceof SyntaxError && Object.prototype.hasOwnProperty.call(error, "body")) {
     return res.status(400).json({ error: "Request body must contain valid JSON." });
+  }
+  if (error && error.type === "entity.too.large") {
+    return res.status(413).json({ error: "Request body exceeds the 16kb limit." });
   }
   return res.status(500).json({ error: "Internal server error." });
 });
